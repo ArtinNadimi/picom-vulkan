@@ -1,12 +1,8 @@
-&lt;h1 align=&quot;center&quot;&gt;⚡ Picom Vulkan Backend (&lt;code&gt;next&lt;/code&gt; / v13)&lt;/h1&gt;
+# ⚡ Picom Vulkan Backend (`next` / v13)
 
-&lt;p align=&quot;center&quot;&gt;
-  A lightweight, custom Vulkan compositor backend for &lt;code&gt;picom&lt;/code&gt;, optimized for tile-based mobile GPUs (Adreno / Turnip) and rootless X11 environments (Termux:X11) without DMA-BUF.
-&lt;/p&gt;
+> A lightweight, custom Vulkan compositor backend for `picom`, optimized for tile-based mobile GPUs (Adreno / Turnip) and rootless X11 environments (Termux:X11) without DMA-BUF.
 
-&lt;p align=&quot;center&quot;&gt;
-  &lt;strong&gt;🇬🇧 English&lt;/strong&gt; &amp;nbsp;|&amp;nbsp; &lt;a href=&quot;README.fa.md&quot;&gt;&lt;strong&gt;🇮🇷 فارسی&lt;/strong&gt;&lt;/a&gt;
-&lt;/p&gt;
+**🇬🇧 English** | **[🇮🇷 فارسی](README.fa.md)**
 
 ---
 

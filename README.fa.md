@@ -1,16 +1,10 @@
-&lt;h1 align=&quot;center&quot;&gt;⚡ بک‌اند ولکان برای Picom (نسخه &lt;code&gt;next&lt;/code&gt; / v13)&lt;/h1&gt;
+# ⚡ بک‌اند ولکان برای Picom (نسخه `next` / v13)
 
-&lt;p align=&quot;center&quot;&gt;
-  بک‌اند سبک و اختصاصی Vulkan برای کامپوزیتور &lt;code&gt;picom&lt;/code&gt;، بهینه‌شده برای پردازنده‌های گرافیکی موبایل (Adreno / Turnip) و محیط‌های X11 بدون روت (Termux:X11) بدون نیاز به DMA-BUF.
-&lt;/p&gt;
+> بک‌اند سبک و اختصاصی Vulkan برای کامپوزیتور `picom`، بهینه‌شده برای پردازنده‌های گرافیکی موبایل (Adreno / Turnip) و محیط‌های X11 بدون روت (Termux:X11) بدون نیاز به DMA-BUF.
 
-&lt;p align=&quot;center&quot;&gt;
-  &lt;a href=&quot;README.md&quot;&gt;&lt;strong&gt;🇬🇧 English&lt;/strong&gt;&lt;/a&gt; &amp;nbsp;|&amp;nbsp; &lt;strong&gt;🇮🇷 فارسی&lt;/strong&gt;
-&lt;/p&gt;
+**[🇬🇧 English](README.md)** | **🇮🇷 فارسی**
 
 ---
-
-&lt;div dir=&quot;rtl&quot;&gt;
 
 ## 🚀 معرفی پروژه
 
