@@ -95,11 +95,29 @@ endif
 
 if get_option('vulkan')
 	cflags += ['-DCONFIG_VULKAN']
-	deps += [dependency('vulkan', required: true)]
+	vk_dep = dependency('vulkan', required: false)
+	if not vk_dep.found()
+		vk_dep = cc.find_library('vulkan', required: true)
+	endif
+	deps += [vk_dep]
 	xcb_shm_dep = dependency('xcb-shm', required: false)
 	if xcb_shm_dep.found()
-		cflags += ['-DCONFIG_VULKAN_XSHM']
-		deps += [xcb_shm_dep]
+		has_shm = cc.has_function('shmget', prefix: '#include <sys/shm.h>')
+		use_android_shmem = false
+		if not has_shm
+			android_shmem_dep = cc.find_library('android-shmem', required: false)
+			if android_shmem_dep.found()
+				has_shm = true
+				use_android_shmem = true
+			endif
+		endif
+		if has_shm
+			cflags += ['-DCONFIG_VULKAN_XSHM']
+			deps += [xcb_shm_dep]
+			if use_android_shmem
+				deps += [android_shmem_dep]
+			endif
+		endif
 	endif
 endif
 
@@ -114,7 +132,7 @@ if get_option('unittest')
 endif
 
 host_system = host_machine.system()
-if host_system == 'linux'
+if host_system == 'linux' or host_system == 'android'
 	cflags += ['-DHAS_INOTIFY']
 elif (
 	host_system == 'freebsd'
