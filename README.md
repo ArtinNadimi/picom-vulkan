@@ -1,121 +1,108 @@
-picom
-=====
+# ⚡ Picom Vulkan Backend (`next` / v13)
 
-[![circleci](https://circleci.com/gh/yshui/picom.svg?style=shield)](https://circleci.com/gh/yshui/picom)
-[![codecov](https://codecov.io/gh/yshui/picom/branch/next/graph/badge.svg?token=NRSegi0Gze)](https://codecov.io/gh/yshui/picom)
-[![chat on discord](https://img.shields.io/discord/1106224720833159198?logo=discord)](https://discord.gg/SY5JJzPgME)
+> A lightweight, custom Vulkan compositor backend for `picom`, optimized for tile-based mobile GPUs (Adreno / Turnip) and rootless X11 environments (Termux:X11) without DMA-BUF.
 
-__picom__ is a compositor for X, and a [fork of Compton](History.md).
+**🇬🇧 English** | **[🇮🇷 فارسی](README.fa.md)**
 
-**This is a development branch, bugs to be expected**
+---
 
-You can leave your feedback or thoughts in the [discussion tab](https://github.com/yshui/picom/discussions), or chat with other users on [discord](https://discord.gg/SY5JJzPgME)!
+## 🚀 Overview
 
-## Change Log
+This fork adds a native **Vulkan** backend (`--backend vulkan`) to [`yshui/picom`](https://github.com/yshui/picom) (`next` branch / Backend API 2.0).  
+It is engineered specifically for **rootless environments without `/dev/dri` or DMA-BUF** (such as native `glibc` inside Termux + Termux:X11 on Android), focusing on ultra-low input latency, minimal CPU/memory bandwidth, and smooth window animations on Qualcomm **Adreno 610 (Mesa Turnip)**.
 
-See [Releases](https://github.com/yshui/picom/releases)
+---
 
-## Build
+## ✨ Key Features & Optimizations
+
+- 🖼️ **Rootless X11 Pixmap Capture (`MIT-SHM` + Fallback):**
+  - Captures window pixmaps via `xcb_shm_get_image` (`xcb-shm`) with automatic fallback to `xcb_get_image` — no kernel DRM/DMA-BUF required.
+- 🎯 **Dirty Sub-Rectangle Sync (`invalidate_image`):**
+  - Hooked `ev_damage_notify` in `src/event.c` to notify the Vulkan backend of exact damaged bounding boxes (`dirty_x1..dirty_y2`).
+  - Static windows (desktop, panels, background apps) are **never** re-fetched or re-uploaded during animations.
+- 🧩 **Adreno GMEM-Friendly Batched RenderPass:**
+  - Consecutive `vk_blit` and `vk_apply_alpha` calls targeting the same image stay inside a single `VkRenderPass`, avoiding expensive tile-memory (GMEM) flushes and DDR reloads between windows.
+- ⚡ **Fast-Path Branchless Shader & Opaque Bypass:**
+  - Minimal `vk_blit_fast.frag` shader with zero branches, precomputed `inv_tex_size`, and no extra mask/border fetches for standard windows.
+  - Disables hardware blending (`blendEnable = VK_FALSE`) on opaque 24-bit X11 pixmaps (`alpha = 1.0`), cutting GMEM bandwidth roughly in half.
+  - Uses `VK_FILTER_NEAREST` for crisp `1:1` unscaled windows (1 texel fetch/pixel) and switches to `VK_FILTER_LINEAR` only during zoom animations.
+- 🔄 **Double-Buffered Frames & Zero-Stall Cleanup:**
+  - `VK_MAX_FRAMES_IN_FLIGHT = 2` with per-frame command/descriptor pools, dynamic VBO/IBO, and a bump-allocated per-frame staging buffer.
+  - Deferred GPU resource destruction queued per frame after fence completion (eliminating `vkDeviceWaitIdle` stutters).
+- 💪 **ARM64 NEON Pixel Conversion:**
+  - 64-byte unrolled `aarch64` NEON loop (`copy_bgra_pixels`) with prefetching to force `0xFF` alpha on 24-bit XRGB pixmaps.
+- 📊 **Accurate Damage Tracking (`buffer_age`):**
+  - Tracks per-swapchain-image ages so `use-damage = true` only composites and copies changed screen regions.
+- 🛠️ **SPIR-V Build Integration:**
+  - `src/backend/vulkan/spv2c.py` compiles GLSL shaders into C headers at build time via `glslc` or `glslangValidator`.
+
+---
+
+## ⚠️ Current Scope & Limitations
+
+- Built for **smooth, low-latency window animations** (`appear`, `disappear`, `fly-in`/`fly-out`, `slide-in`/`slide-out`) and responsive mouse/touch input.
+- **Blur is currently stubbed out** (`BACKEND_QUIRK_SLOW_BLUR`) to keep GPU load minimal on mobile hardware.
+
+---
+
+## 📱 Tested Hardware & Environment
+
+- **Device:** Xiaomi Redmi Note 13 4G
+- **SoC / GPU:** Qualcomm Snapdragon 685 — Adreno (TM) 610
+- **Vulkan Driver:** Mesa Turnip (via `/dev/kgsl-3d0`)
+- **OS & Stack:** Android 15 (HyperOS) · Rootless Termux + native `glibc` · Termux:X11 · XFCE4 (`WhiteSur-Light`)
+
+---
+
+## 🔧 Building
 
 ### Dependencies
+- Standard `picom` build deps (`meson`, `ninja`, `gcc`/`clang`, `libxcb`, `pixman`, `libev`, `uthash`, `libconfig`, etc.)
+- `vulkan-headers`, `vulkan-loader`, `xcb-shm` (`libxcb-shm-dev`)
+- `glslc` (`shaderc`) or `glslangValidator`
 
-Assuming you already have all the usual building tools installed (e.g. gcc, python, meson, ninja, etc.), you still need:
-
-* libx11
-* libx11-xcb
-* xproto
-* xcb
-* xcb-util
-* xcb-damage
-* xcb-xfixes
-* xcb-shape
-* xcb-renderutil
-* xcb-render
-* xcb-randr
-* xcb-composite
-* xcb-image
-* xcb-present
-* xcb-glx
-* pixman
-* libconfig (>= 1.7)
-* libdbus (optional, disable with the `-Ddbus=false` meson configure flag)
-* libGL, libEGL, libepoxy (optional, disable with the `-Dopengl=false` meson configure flag)
-* libpcre2 (optional, disable with the `-Dregex=false` meson configure flag)
-* libev
-* uthash
-
-If libconfig >= 1.7 is not available on your system, meson will try to build it from git. In which case, you also need `cmake`, and `git`.
-
-On Debian based distributions (e.g. Ubuntu), the needed packages are
-
-```
-libconfig-dev libdbus-1-dev libegl-dev libev-dev libgl-dev libepoxy-dev libpcre2-dev libpixman-1-dev libx11-xcb-dev libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-glx0-dev libxcb-image0-dev libxcb-present-dev libxcb-randr0-dev libxcb-render0-dev libxcb-render-util0-dev libxcb-shape0-dev libxcb-util-dev libxcb-xfixes0-dev meson ninja-build uthash-dev
-```
-
-On Fedora, the needed packages are
-
-```
-dbus-devel gcc git libconfig-devel libev-devel libX11-devel libX11-xcb libxcb-devel libGL-devel libEGL-devel libepoxy-devel meson pcre2-devel pixman-devel uthash-devel xcb-util-image-devel xcb-util-renderutil-devel xorg-x11-proto-devel xcb-util-devel
-```
-
-To build the documents, you need `asciidoctor`
-
-### To build
-
+### Standard Linux
 ```bash
-$ meson setup --buildtype=release build
-$ ninja -C build
+meson setup build-vk --buildtype=release -Dvulkan=true
+ninja -C build-vk
 ```
 
-Built binary can be found in `build/src`
-
-If you have libraries and/or headers installed at non-default location (e.g. under `/usr/local/`), you might need to tell meson about them, since meson doesn't look for dependencies there by default.
-
-You can do that by setting the `CPPFLAGS` and `LDFLAGS` environment variables when running `meson`. Like this:
-
+### Termux `glibc` Environment
 ```bash
-$ LDFLAGS="-L/path/to/libraries" CPPFLAGS="-I/path/to/headers" meson setup --buildtype=release build
+meson setup build-vk-rel --buildtype=release -Dvulkan=true
+ninja -C build-vk-rel
+patchelf --set-interpreter "$GLIBC/lib/ld-linux-aarch64.so.1" \
+         --set-rpath "$GLIBC/lib:$GLIBC/lib64" \
+         ./build-vk-rel/src/picom
 ```
 
-As an example, on FreeBSD, you might have to run meson with:
-```bash
-$ LDFLAGS="-L/usr/local/lib" CPPFLAGS="-I/usr/local/include" meson setup --buildtype=release build
-$ ninja -C build
+---
+
+## ⚙️ Recommended Lightweight Config (`picom.conf`)
+
+```ini
+backend = "vulkan";
+vsync = false;
+use-damage = true;
+shadow = false;
+fading = false;
+blur-method = "none";
+unredir-if-possible = true;
+detect-rounded-corners = false;
+detect-client-opacity = false;
+xrender-sync-fence = false;
+
+animations = (
+  { triggers = [ "open" ]; preset = "appear"; duration = 0.18; scale = 0.88; },
+  { triggers = [ "show" ]; preset = "appear"; duration = 0.22; scale = 0.75; },
+  { triggers = [ "close" ]; preset = "disappear"; duration = 0.16; scale = 0.86; },
+  { triggers = [ "hide" ]; preset = "disappear"; duration = 0.24; scale = 0.68; }
+);
 ```
 
-### To install
+---
 
-``` bash
-$ ninja -C build install
-```
+## 🙏 Acknowledgments
 
-Default install prefix is `/usr/local`, you can change it with `meson configure -Dprefix=<path> build`
-
-## How to Contribute
-
-All contributions are welcome!
-
-New features you think should be included in picom, a fix for a bug you found - please open a PR!
-
-You can take a look at the [Issues](https://github.com/yshui/picom/issues).
-
-Contributions to the documents and wiki are also appreciated.
-
-Even if you don't want to add anything to picom, you are still helping by compiling and running this branch, and report any issue you can find.
-
-### Become a Collaborator
-
-Becoming a collaborator of picom requires significant time commitment. You are expected to reply to issue reports, reviewing PRs, and sometimes fix bugs or implement new feature. You won't be able to push to the main branch directly, and all you code still has to go through code review.
-
-If this sounds good to you, feel free to contact me.
-
-## Contributors
-
-See [CONTRIBUTORS](CONTRIBUTORS)
-
-The README for the [original Compton project](https://github.com/chjj/compton/) can be found [here](History.md#Compton).
-
-## Licensing
-
-picom is free software, made available under the [MIT](LICENSES/MIT) and [MPL-2.0](LICENSES/MPL-2.0) software
-licenses. See the individual source files for details.
+- Special thanks to **ChatGPT** for assistance and ideas along the way.
+- Extra special thanks to **Gemini Hydrogen** for all the coding, architecture, debugging, and Vulkan/Adreno optimization work.
