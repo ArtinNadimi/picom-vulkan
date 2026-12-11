@@ -248,7 +248,6 @@ image_handle vk_bind_pixmap(struct backend_base *base, xcb_pixmap_t pixmap,
 		return NULL;
 	}
 
-	vk_st_binds++;
 	auto img = ccalloc(1, struct vk_image);
 	img->format = BACKEND_IMAGE_FORMAT_PIXMAP;
 	img->pixmap = pixmap;
@@ -289,12 +288,36 @@ void vk_invalidate_image(struct backend_base *base attr_unused, image_handle ima
 		img->dirty_y1 = y1;
 		img->dirty_x2 = x2;
 		img->dirty_y2 = y2;
+		img->dirty_rects[0] = (rect_t){x1, y1, x2, y2};
+		img->num_dirty_rects = 1;
 		img->dirty = true;
 	} else {
 		if (x1 < img->dirty_x1) img->dirty_x1 = x1;
 		if (y1 < img->dirty_y1) img->dirty_y1 = y1;
 		if (x2 > img->dirty_x2) img->dirty_x2 = x2;
 		if (y2 > img->dirty_y2) img->dirty_y2 = y2;
+		if (img->num_dirty_rects > 0) {
+			bool merged = false;
+			for (int i = 0; i < img->num_dirty_rects; i++) {
+				rect_t *r = &img->dirty_rects[i];
+				if (x1 <= r->x2 && x2 >= r->x1 && y1 <= r->y2 && y2 >= r->y1) {
+					if (x1 < r->x1) r->x1 = x1;
+					if (y1 < r->y1) r->y1 = y1;
+					if (x2 > r->x2) r->x2 = x2;
+					if (y2 > r->y2) r->y2 = y2;
+					merged = true;
+					break;
+				}
+			}
+			if (!merged) {
+				if (img->num_dirty_rects < VK_MAX_DIRTY_RECTS) {
+					img->dirty_rects[img->num_dirty_rects++] = (rect_t){x1, y1, x2, y2};
+				} else {
+					// Coalesce into bounding box
+					img->num_dirty_rects = 0;
+				}
+			}
+		}
 	}
 }
 
@@ -423,40 +446,9 @@ static bool vk_ensure_shm(struct vk_data *vk, size_t needed) {
 }
 #endif
 
-#include <time.h>
-static uint64_t vk_now_us(void) {
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
-}
-
-bool vk_sync_pixmap(struct vk_data *vk, VkCommandBuffer cmd, struct vk_image *img) {
-	static uint64_t st_t0, st_cnt, st_bytes, st_us, st_full, st_fail;
-	if (img->pixmap == XCB_NONE || !img->dirty) {
-		return true;
-	}
-	if (img->size.width <= 0 || img->size.height <= 0) {
-		img->dirty = false;
-		return true;
-	}
-
-	int dx = img->dirty_x1;
-	int dy = img->dirty_y1;
-	int dw = img->dirty_x2 - img->dirty_x1;
-	int dh = img->dirty_y2 - img->dirty_y1;
-	if (img->current_layout == VK_IMAGE_LAYOUT_UNDEFINED || dw <= 0 || dh <= 0) {
-		if (img->current_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
-			vk_st_undef++;
-		}
-		dx = 0;
-		dy = 0;
-		dw = img->size.width;
-		dh = img->size.height;
-	}
-
+static bool vk_sync_rect(struct vk_data *vk, VkCommandBuffer cmd, struct vk_image *img,
+                         int dx, int dy, int dw, int dh) {
 	size_t nbytes = (size_t)dw * (size_t)dh * 4;
-	uint64_t sync_t0 = vk_now_us();
-	bool is_full = dw == img->size.width && dh == img->size.height;
 	VkBuffer stg_buf = VK_NULL_HANDLE;
 	VkDeviceSize stg_off = 0;
 	auto stg_dst = (uint8_t *)vk_alloc_frame_staging(vk, nbytes, &stg_buf, &stg_off);
@@ -465,7 +457,6 @@ bool vk_sync_pixmap(struct vk_data *vk, VkCommandBuffer cmd, struct vk_image *im
 	}
 
 	bool copied = false;
-
 #ifdef CONFIG_VULKAN_XSHM
 	if (vk->shm_available && vk_ensure_shm(vk, nbytes)) {
 		xcb_shm_get_image_cookie_t cookie = xcb_shm_get_image(
@@ -504,7 +495,6 @@ bool vk_sync_pixmap(struct vk_data *vk, VkCommandBuffer cmd, struct vk_image *im
 	}
 
 	if (!copied) {
-		st_fail++;
 		return false;
 	}
 
@@ -524,27 +514,116 @@ bool vk_sync_pixmap(struct vk_data *vk, VkCommandBuffer cmd, struct vk_image *im
 	};
 	vkCmdCopyBufferToImage(cmd, stg_buf, img->image,
 	                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-	vk_transition_vk_image(cmd, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	return true;
+}
 
+bool vk_sync_pixmap(struct vk_data *vk, VkCommandBuffer cmd, struct vk_image *img) {
+	if (img->pixmap == XCB_NONE || !img->dirty) {
+		return true;
+	}
+	if (img->size.width <= 0 || img->size.height <= 0) {
+		img->dirty = false;
+		return true;
+	}
+
+	int bw = img->dirty_x2 - img->dirty_x1;
+	int bh = img->dirty_y2 - img->dirty_y1;
+	if (img->current_layout == VK_IMAGE_LAYOUT_UNDEFINED || bw <= 0 || bh <= 0) {
+		if (!vk_sync_rect(vk, cmd, img, 0, 0, img->size.width, img->size.height)) {
+			return false;
+		}
+	} else if (img->num_dirty_rects > 1) {
+		uint64_t sum_area = 0;
+		uint64_t bbox_area = (uint64_t)bw * (uint64_t)bh;
+		for (int i = 0; i < img->num_dirty_rects; i++) {
+			rect_t *r = &img->dirty_rects[i];
+			sum_area += (uint64_t)(r->x2 - r->x1) * (uint64_t)(r->y2 - r->y1);
+		}
+		if (sum_area * 2 < bbox_area) {
+#ifdef CONFIG_VULKAN_XSHM
+			size_t total_shm = 0;
+			size_t rect_offs[VK_MAX_DIRTY_RECTS];
+			size_t rect_bytes[VK_MAX_DIRTY_RECTS];
+			for (int i = 0; i < img->num_dirty_rects; i++) {
+				rect_t *r = &img->dirty_rects[i];
+				size_t nb = (size_t)(r->x2 - r->x1) * (size_t)(r->y2 - r->y1) * 4;
+				rect_offs[i] = total_shm;
+				rect_bytes[i] = nb;
+				total_shm += (nb + 63U) & ~(size_t)63U;
+			}
+			if (vk->shm_available && total_shm > 0 && vk_ensure_shm(vk, total_shm)) {
+				VkBuffer stg_buf = VK_NULL_HANDLE;
+				VkDeviceSize stg_off = 0;
+				auto stg_base = (uint8_t *)vk_alloc_frame_staging(
+				    vk, total_shm, &stg_buf, &stg_off);
+				if (stg_base) {
+					xcb_shm_get_image_cookie_t cookies[VK_MAX_DIRTY_RECTS];
+					for (int i = 0; i < img->num_dirty_rects; i++) {
+						rect_t *r = &img->dirty_rects[i];
+						cookies[i] = xcb_shm_get_image(
+						    vk->base.c->c, img->pixmap, (int16_t)r->x1,
+						    (int16_t)r->y1, (uint16_t)(r->x2 - r->x1),
+						    (uint16_t)(r->y2 - r->y1), ~0U,
+						    XCB_IMAGE_FORMAT_Z_PIXMAP, vk->shm_seg,
+						    (uint32_t)rect_offs[i]);
+					}
+					xcb_flush(vk->base.c->c);
+					VkBufferImageCopy regions[VK_MAX_DIRTY_RECTS];
+					uint32_t nreg = 0;
+					bool all_ok = true;
+					for (int i = 0; i < img->num_dirty_rects; i++) {
+						rect_t *r = &img->dirty_rects[i];
+						xcb_shm_get_image_reply_t *rep = xcb_shm_get_image_reply(
+						    vk->base.c->c, cookies[i], NULL);
+						if (!rep || rep->size < rect_bytes[i]) {
+							free(rep);
+							all_ok = false;
+							continue;
+						}
+						free(rep);
+						copy_bgra_pixels(stg_base + rect_offs[i],
+						                 (const uint8_t *)vk->shm_addr + rect_offs[i],
+						                 rect_bytes[i], img->depth);
+						regions[nreg++] = (VkBufferImageCopy){
+						    .bufferOffset = stg_off + rect_offs[i],
+						    .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+						    .imageOffset = {r->x1, r->y1, 0},
+						    .imageExtent = {(uint32_t)(r->x2 - r->x1),
+						                    (uint32_t)(r->y2 - r->y1), 1},
+						};
+					}
+					if (all_ok && nreg > 0) {
+						vk_transition_vk_image(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+						vkCmdCopyBufferToImage(cmd, stg_buf, img->image,
+						                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+						                       nreg, regions);
+						goto synced;
+					}
+				}
+			}
+#endif
+			for (int i = 0; i < img->num_dirty_rects; i++) {
+				rect_t *r = &img->dirty_rects[i];
+				if (!vk_sync_rect(vk, cmd, img, r->x1, r->y1,
+				                  r->x2 - r->x1, r->y2 - r->y1)) {
+					return false;
+				}
+			}
+		} else {
+			if (!vk_sync_rect(vk, cmd, img, img->dirty_x1, img->dirty_y1, bw, bh)) {
+				return false;
+			}
+		}
+	} else {
+		if (!vk_sync_rect(vk, cmd, img, img->dirty_x1, img->dirty_y1, bw, bh)) {
+			return false;
+		}
+	}
+
+synced:
+	vk_transition_vk_image(cmd, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 	img->dirty = false;
 	img->dirty_x1 = img->dirty_y1 = img->dirty_x2 = img->dirty_y2 = 0;
-
-	uint64_t now = vk_now_us();
-	st_cnt++;
-	st_bytes += nbytes;
-	st_us += now - sync_t0;
-	st_full += is_full;
-	if (st_t0 == 0) {
-		st_t0 = now;
-	}
-	if (now - st_t0 >= 1000000u) {
-		log_debug("vk pixmap upload: %llu syncs (%llu full), %.1f MB, %.1f ms total, "
-		          "%llu failed in last %.1fs",
-		          (unsigned long long)st_cnt, (unsigned long long)st_full,
-		          (double)st_bytes / 1048576.0, (double)st_us / 1000.0,
-		          (unsigned long long)st_fail, (double)(now - st_t0) / 1e6);
-		st_t0 = now;
-		st_cnt = st_bytes = st_us = st_full = st_fail = 0;
-	}
+	img->num_dirty_rects = 0;
 	return true;
 }

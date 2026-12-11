@@ -66,8 +66,11 @@ struct vk_image {
 	VkFormat vk_format;
 	VkImageLayout current_layout;
 
+#define VK_MAX_DIRTY_RECTS 16
 	bool dirty;
 	int dirty_x1, dirty_y1, dirty_x2, dirty_y2;
+	int num_dirty_rects;
+	rect_t dirty_rects[VK_MAX_DIRTY_RECTS];
 
 	struct list_node siblings;
 	UT_hash_handle hh;
@@ -146,6 +149,8 @@ struct vk_data {
 	struct vk_image *active_rp_target;
 	VkPipeline bound_pipe;
 	bool buffers_bound;
+	VkRect2D frame_damage;
+	bool has_frame_damage;
 
 	// Render passes (LOAD_OP_LOAD, keeping previous target contents)
 	VkRenderPass rp_bgra;
@@ -209,17 +214,6 @@ void *vk_alloc_frame_staging(struct vk_data *vk, size_t size, VkBuffer *out_buf,
                              VkDeviceSize *out_offset);
 void vk_flush_frame_garbage(struct vk_data *vk, struct vk_frame_ctx *f);
 struct vk_frame_ctx *vk_garbage_frame(struct vk_data *vk);
-
-#include <time.h>
-static inline uint64_t vk_clock_us(void) {
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
-}
-/// Debug statistics, logged once per second from vk_stats_tick().
-extern uint64_t vk_st_fence_us, vk_st_acq_us, vk_st_pres_us, vk_st_frames,
-    vk_st_binds, vk_st_undef;
-void vk_stats_tick(void);
 
 // vk_image.c
 image_handle vk_new_image(struct backend_base *base, enum backend_image_format format,

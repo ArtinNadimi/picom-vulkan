@@ -184,28 +184,6 @@ void vk_transition_vk_image(VkCommandBuffer cmd, struct vk_image *img,
 /// *previous* slot, so garbage must be parked there. Parking it in the "next" slot
 /// (the old behaviour) made vk_ensure_cmd() free it right after waiting only for an
 /// older frame -> use-after-free while the previous frame was still in flight.
-uint64_t vk_st_fence_us, vk_st_acq_us, vk_st_pres_us, vk_st_frames, vk_st_binds,
-    vk_st_undef;
-void vk_stats_tick(void) {
-	static uint64_t t0;
-	uint64_t now = vk_clock_us();
-	if (t0 == 0) {
-		t0 = now;
-	}
-	if (now - t0 < 1000000u) {
-		return;
-	}
-	log_debug("vk frames: %llu in %.1fs | fence wait %.1f ms, acquire %.1f ms, "
-	          "submit+present %.1f ms | pixmap binds %llu, full-because-new %llu",
-	          (unsigned long long)vk_st_frames, (double)(now - t0) / 1e6,
-	          (double)vk_st_fence_us / 1000.0, (double)vk_st_acq_us / 1000.0,
-	          (double)vk_st_pres_us / 1000.0, (unsigned long long)vk_st_binds,
-	          (unsigned long long)vk_st_undef);
-	t0 = now;
-	vk_st_fence_us = vk_st_acq_us = vk_st_pres_us = vk_st_frames = vk_st_binds =
-	    vk_st_undef = 0;
-}
-
 struct vk_frame_ctx *vk_garbage_frame(struct vk_data *vk) {
 	uint32_t idx = vk->cur_frame;
 	if (!vk->cmd_recording) {
@@ -271,9 +249,7 @@ void *vk_alloc_frame_staging(struct vk_data *vk, size_t size, VkBuffer *out_buf,
 VkCommandBuffer vk_ensure_cmd(struct vk_data *vk) {
 	struct vk_frame_ctx *f = &vk->frames[vk->cur_frame];
 	if (!vk->cmd_recording) {
-		uint64_t fw0 = vk_clock_us();
 		vkWaitForFences(vk->device, 1, &f->in_flight_fence, VK_TRUE, UINT64_MAX);
-		vk_st_fence_us += vk_clock_us() - fw0;
 		vkResetFences(vk->device, 1, &f->in_flight_fence);
 		vk_flush_frame_garbage(vk, f);
 		vkResetCommandPool(vk->device, f->cmd_pool, 0);

@@ -325,11 +325,16 @@ void schedule_render(session_t *ps, bool triggered_by_vblank attr_unused) {
 	ps->next_render = now_us;
 
 	if (!ps->frame_pacing || !ps->redirected) {
-		// If not doing frame pacing, schedule a render immediately; if
-		// not redirected, we schedule immediately to have a chance to
-		// redirect. We won't have frame or render timing information
-		// anyway.
 		assert(!ev_is_active(&ps->draw_timer));
+		if (ps->redirected && !ps->o.benchmark && ps->last_render_end_us > 0 &&
+		    now_us > ps->last_render_end_us) {
+			uint64_t elapsed_us = now_us - ps->last_render_end_us;
+			const uint64_t target_interval_us = 8000;
+			if (elapsed_us < target_interval_us) {
+				delay_s = (double)(target_interval_us - elapsed_us) / 1000000.0;
+				ps->next_render = ps->last_render_end_us + target_interval_us;
+			}
+		}
 		goto schedule;
 	}
 
@@ -1735,6 +1740,12 @@ static void draw_callback_impl(EV_P_ session_t *ps, int revents attr_unused) {
 			abort();
 		}
 		did_render = true;
+		{
+			struct timespec end_ts;
+			clock_gettime(CLOCK_MONOTONIC, &end_ts);
+			ps->last_render_end_us =
+			    (uint64_t)end_ts.tv_sec * 1000000 + (uint64_t)end_ts.tv_nsec / 1000;
+		}
 		if (ps->next_render > 0) {
 			log_verbose("Render schedule deviation: %ld us (%s) %" PRIu64
 			            " %" PRIu64,

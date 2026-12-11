@@ -141,6 +141,8 @@ typedef struct session {
 	uint64_t last_schedule_delay;
 	/// When do we want our next frame to start rendering.
 	uint64_t next_render;
+	/// When the last rendered frame finished submitting (MONOTONIC us).
+	uint64_t last_render_end_us;
 	/// Whether we can perform frame pacing.
 	bool frame_pacing;
 	/// Vblank event scheduler
