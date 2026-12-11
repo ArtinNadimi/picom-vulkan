@@ -70,7 +70,9 @@ bool vk_create_buffer(struct vk_data *vk, VkDeviceSize size, VkBufferUsageFlags 
 
 void vk_end_active_rp(struct vk_data *vk) {
 	if (vk->active_rp_target) {
-		vkCmdEndRenderPass(vk->frames[vk->cur_frame].cmd_buf);
+		if (vk->cmd_recording) {
+			vkCmdEndRenderPass(vk->frames[vk->cur_frame].cmd_buf);
+		}
 		vk->active_rp_target = NULL;
 		vk->bound_pipe = VK_NULL_HANDLE;
 		vk->buffers_bound = false;
@@ -174,6 +176,44 @@ void vk_transition_vk_image(VkCommandBuffer cmd, struct vk_image *img,
 	img->current_layout = new_layout;
 }
 
+/// Pick the frame slot whose fence is guaranteed to be waited on only AFTER the GPU is
+/// done with every command that may still reference a resource being destroyed.
+///
+/// While a command buffer is being recorded, that is the current slot. Between frames
+/// (nothing recording), the work that might still be executing was submitted by the
+/// *previous* slot, so garbage must be parked there. Parking it in the "next" slot
+/// (the old behaviour) made vk_ensure_cmd() free it right after waiting only for an
+/// older frame -> use-after-free while the previous frame was still in flight.
+uint64_t vk_st_fence_us, vk_st_acq_us, vk_st_pres_us, vk_st_frames, vk_st_binds,
+    vk_st_undef;
+void vk_stats_tick(void) {
+	static uint64_t t0;
+	uint64_t now = vk_clock_us();
+	if (t0 == 0) {
+		t0 = now;
+	}
+	if (now - t0 < 1000000u) {
+		return;
+	}
+	log_debug("vk frames: %llu in %.1fs | fence wait %.1f ms, acquire %.1f ms, "
+	          "submit+present %.1f ms | pixmap binds %llu, full-because-new %llu",
+	          (unsigned long long)vk_st_frames, (double)(now - t0) / 1e6,
+	          (double)vk_st_fence_us / 1000.0, (double)vk_st_acq_us / 1000.0,
+	          (double)vk_st_pres_us / 1000.0, (unsigned long long)vk_st_binds,
+	          (unsigned long long)vk_st_undef);
+	t0 = now;
+	vk_st_fence_us = vk_st_acq_us = vk_st_pres_us = vk_st_frames = vk_st_binds =
+	    vk_st_undef = 0;
+}
+
+struct vk_frame_ctx *vk_garbage_frame(struct vk_data *vk) {
+	uint32_t idx = vk->cur_frame;
+	if (!vk->cmd_recording) {
+		idx = (vk->cur_frame + VK_MAX_FRAMES_IN_FLIGHT - 1) % VK_MAX_FRAMES_IN_FLIGHT;
+	}
+	return &vk->frames[idx];
+}
+
 void vk_flush_frame_garbage(struct vk_data *vk, struct vk_frame_ctx *f) {
 	struct vk_garbage_node *g = f->garbage;
 	f->garbage = NULL;
@@ -231,7 +271,9 @@ void *vk_alloc_frame_staging(struct vk_data *vk, size_t size, VkBuffer *out_buf,
 VkCommandBuffer vk_ensure_cmd(struct vk_data *vk) {
 	struct vk_frame_ctx *f = &vk->frames[vk->cur_frame];
 	if (!vk->cmd_recording) {
+		uint64_t fw0 = vk_clock_us();
 		vkWaitForFences(vk->device, 1, &f->in_flight_fence, VK_TRUE, UINT64_MAX);
+		vk_st_fence_us += vk_clock_us() - fw0;
 		vkResetFences(vk->device, 1, &f->in_flight_fence);
 		vk_flush_frame_garbage(vk, f);
 		vkResetCommandPool(vk->device, f->cmd_pool, 0);
@@ -269,6 +311,24 @@ static void vk_destroy_swapchain(struct vk_data *vk) {
 bool vk_recreate_swapchain(struct vk_data *vk) {
 	vkDeviceWaitIdle(vk->device);
 	vk_destroy_swapchain(vk);
+
+	// An image may have been acquired (semaphore signalled) without ever being
+	// submitted. A signalled semaphore must not be signalled again, so recreate them.
+	for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; i++) {
+		struct vk_frame_ctx *f = &vk->frames[i];
+		VkSemaphoreCreateInfo sem_ci = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+		VkSemaphore new_a = VK_NULL_HANDLE, new_r = VK_NULL_HANDLE;
+		if (vkCreateSemaphore(vk->device, &sem_ci, NULL, &new_a) == VK_SUCCESS &&
+		    vkCreateSemaphore(vk->device, &sem_ci, NULL, &new_r) == VK_SUCCESS) {
+			if (f->image_available_sem) vkDestroySemaphore(vk->device, f->image_available_sem, NULL);
+			if (f->render_finished_sem) vkDestroySemaphore(vk->device, f->render_finished_sem, NULL);
+			f->image_available_sem = new_a;
+			f->render_finished_sem = new_r;
+		} else {
+			if (new_a) vkDestroySemaphore(vk->device, new_a, NULL);
+			if (new_r) vkDestroySemaphore(vk->device, new_r, NULL);
+		}
+	}
 
 	VkSurfaceCapabilitiesKHR caps;
 	if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk->physical_device, vk->surface, &caps) !=
@@ -844,8 +904,8 @@ static struct backend_base *vk_init(session_t *ps, xcb_window_t target) {
 			goto fail;
 		}
 
-		f->vbo_capacity = 256 * 1024;
-		f->ibo_capacity = 64 * 1024;
+		f->vbo_capacity = 1024 * 1024;
+		f->ibo_capacity = 256 * 1024;
 		if (!vk_create_buffer(vk, f->vbo_capacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
 		                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
 		                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,

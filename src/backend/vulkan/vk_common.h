@@ -208,6 +208,18 @@ void vk_end_active_rp(struct vk_data *vk);
 void *vk_alloc_frame_staging(struct vk_data *vk, size_t size, VkBuffer *out_buf,
                              VkDeviceSize *out_offset);
 void vk_flush_frame_garbage(struct vk_data *vk, struct vk_frame_ctx *f);
+struct vk_frame_ctx *vk_garbage_frame(struct vk_data *vk);
+
+#include <time.h>
+static inline uint64_t vk_clock_us(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+/// Debug statistics, logged once per second from vk_stats_tick().
+extern uint64_t vk_st_fence_us, vk_st_acq_us, vk_st_pres_us, vk_st_frames,
+    vk_st_binds, vk_st_undef;
+void vk_stats_tick(void);
 
 // vk_image.c
 image_handle vk_new_image(struct backend_base *base, enum backend_image_format format,

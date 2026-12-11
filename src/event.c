@@ -655,6 +655,22 @@ static inline void repair_win(session_t *ps, struct win *w) {
 			x_set_error_action_ignore(&ps->c, cookie);
 		}
 		x_fetch_region(&ps->c, ps->x_region, &parts);
+		// With XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY only the first damaged rectangle
+		// is carried by the event; everything damaged until the subtract above is
+		// only in `parts`. Backends that cache pixmap contents (Vulkan) must
+		// invalidate all of it, or they keep showing stale pixels.
+		if (w->win_image != NULL && ps->backend_data != NULL &&
+		    ps->backend_data->ops.invalidate_image != NULL) {
+			int nrects = 0;
+			const pixman_box32_t *rects = pixman_region32_rectangles(&parts, &nrects);
+			for (int i = 0; i < nrects; i++) {
+				ps->backend_data->ops.invalidate_image(
+				    ps->backend_data, w->win_image,
+				    rects[i].x1 + w->g.border_width,
+				    rects[i].y1 + w->g.border_width, rects[i].x2 - rects[i].x1,
+				    rects[i].y2 - rects[i].y1);
+			}
+		}
 		pixman_region32_translate(&parts, w->g.x + w->g.border_width,
 		                          w->g.y + w->g.border_width);
 	}

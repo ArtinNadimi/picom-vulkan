@@ -122,7 +122,14 @@ void vk_destroy_image_resources(struct vk_data *vk, struct vk_image *img) {
 	if (img->is_back_buffer || vk->device == VK_NULL_HANDLE) {
 		return;
 	}
-	struct vk_frame_ctx *f = &vk->frames[vk->cur_frame];
+	// The image may be the target of the render pass currently being recorded. Close
+	// it now: otherwise active_rp_target dangles, and if the allocator hands the same
+	// address to a new image, vk_begin_rp_for_target() would believe that new image
+	// already has an open render pass and draw into the destroyed framebuffer.
+	if (vk->active_rp_target == img) {
+		vk_end_active_rp(vk);
+	}
+	struct vk_frame_ctx *f = vk_garbage_frame(vk);
 	if (f->cmd_pool != VK_NULL_HANDLE) {
 		auto g = ccalloc(1, struct vk_garbage_node);
 		g->fb_bgra = img->framebuffer_bgra;
@@ -241,6 +248,7 @@ image_handle vk_bind_pixmap(struct backend_base *base, xcb_pixmap_t pixmap,
 		return NULL;
 	}
 
+	vk_st_binds++;
 	auto img = ccalloc(1, struct vk_image);
 	img->format = BACKEND_IMAGE_FORMAT_PIXMAP;
 	img->pixmap = pixmap;
@@ -415,7 +423,15 @@ static bool vk_ensure_shm(struct vk_data *vk, size_t needed) {
 }
 #endif
 
+#include <time.h>
+static uint64_t vk_now_us(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
 bool vk_sync_pixmap(struct vk_data *vk, VkCommandBuffer cmd, struct vk_image *img) {
+	static uint64_t st_t0, st_cnt, st_bytes, st_us, st_full, st_fail;
 	if (img->pixmap == XCB_NONE || !img->dirty) {
 		return true;
 	}
@@ -429,6 +445,9 @@ bool vk_sync_pixmap(struct vk_data *vk, VkCommandBuffer cmd, struct vk_image *im
 	int dw = img->dirty_x2 - img->dirty_x1;
 	int dh = img->dirty_y2 - img->dirty_y1;
 	if (img->current_layout == VK_IMAGE_LAYOUT_UNDEFINED || dw <= 0 || dh <= 0) {
+		if (img->current_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+			vk_st_undef++;
+		}
 		dx = 0;
 		dy = 0;
 		dw = img->size.width;
@@ -436,6 +455,8 @@ bool vk_sync_pixmap(struct vk_data *vk, VkCommandBuffer cmd, struct vk_image *im
 	}
 
 	size_t nbytes = (size_t)dw * (size_t)dh * 4;
+	uint64_t sync_t0 = vk_now_us();
+	bool is_full = dw == img->size.width && dh == img->size.height;
 	VkBuffer stg_buf = VK_NULL_HANDLE;
 	VkDeviceSize stg_off = 0;
 	auto stg_dst = (uint8_t *)vk_alloc_frame_staging(vk, nbytes, &stg_buf, &stg_off);
@@ -483,6 +504,7 @@ bool vk_sync_pixmap(struct vk_data *vk, VkCommandBuffer cmd, struct vk_image *im
 	}
 
 	if (!copied) {
+		st_fail++;
 		return false;
 	}
 
@@ -506,5 +528,23 @@ bool vk_sync_pixmap(struct vk_data *vk, VkCommandBuffer cmd, struct vk_image *im
 
 	img->dirty = false;
 	img->dirty_x1 = img->dirty_y1 = img->dirty_x2 = img->dirty_y2 = 0;
+
+	uint64_t now = vk_now_us();
+	st_cnt++;
+	st_bytes += nbytes;
+	st_us += now - sync_t0;
+	st_full += is_full;
+	if (st_t0 == 0) {
+		st_t0 = now;
+	}
+	if (now - st_t0 >= 1000000u) {
+		log_debug("vk pixmap upload: %llu syncs (%llu full), %.1f MB, %.1f ms total, "
+		          "%llu failed in last %.1fs",
+		          (unsigned long long)st_cnt, (unsigned long long)st_full,
+		          (double)st_bytes / 1048576.0, (double)st_us / 1000.0,
+		          (unsigned long long)st_fail, (double)(now - st_t0) / 1e6);
+		st_t0 = now;
+		st_cnt = st_bytes = st_us = st_full = st_fail = 0;
+	}
 	return true;
 }

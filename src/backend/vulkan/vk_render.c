@@ -15,7 +15,11 @@ void vk_prepare(struct backend_base *base, const region_t *reg_damage attr_unuse
 	auto vk = (struct vk_data *)base;
 	vk->frame_id++;
 	clock_gettime(CLOCK_MONOTONIC, &vk->frame_start_ts);
-	if (vk->swapchain_dirty) {
+	// buffer_age() has normally already acquired an image and picom has computed its
+	// damage from that image's age. Recreating the swapchain here would throw that
+	// image away and hand us an undefined (black) one while only the damaged part gets
+	// repainted. Defer the recreation to the next frame instead.
+	if (vk->swapchain_dirty && !vk->swapchain_acquired) {
 		vk_recreate_swapchain(vk);
 	}
 	vk_ensure_cmd(vk);
@@ -507,6 +511,7 @@ bool vk_present(struct backend_base *base) {
 	}
 
 	struct vk_frame_ctx *f = &vk->frames[vk->cur_frame];
+	uint64_t pr0 = vk_clock_us();
 	vk_end_active_rp(vk);
 
 	if (vk->swapchain_acquired) {
@@ -588,6 +593,10 @@ bool vk_present(struct backend_base *base) {
 	}
 	vk->has_last_render_ts = true;
 
+	vk_st_pres_us += vk_clock_us() - pr0;
+	vk_st_frames++;
+	vk_stats_tick();
+
 	return ok;
 }
 
@@ -597,7 +606,10 @@ int vk_buffer_age(struct backend_base *base) {
 		vk_recreate_swapchain(vk);
 	}
 	vk_ensure_cmd(vk);
-	if (!vk_acquire_swapchain_image(vk) || !vk->swapchain_ages) {
+	uint64_t aq0 = vk_clock_us();
+	bool acq_ok = vk_acquire_swapchain_image(vk);
+	vk_st_acq_us += vk_clock_us() - aq0;
+	if (!acq_ok || !vk->swapchain_ages) {
 		return -1;
 	}
 	int age = vk->swapchain_ages[vk->current_swapchain_idx];

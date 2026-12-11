@@ -779,10 +779,10 @@ static bool paint_preprocess(session_t *ps, bool *animation, struct win **out_bo
 		// paint, but this is typically unnecessary, may cause flickering when
 		// fading is enabled, and could create inconsistency when the wallpaper
 		// is not correctly set.
-		if (ps->o.unredir_if_possible && is_highest && w->mode == WMODE_SOLID &&
-		    !ps->o.force_win_blend && w->is_fullscreen &&
-		    (window_options.unredir == WINDOW_UNREDIR_WHEN_POSSIBLE ||
-		     window_options.unredir == WINDOW_UNREDIR_WHEN_POSSIBLE_ELSE_TERMINATE)) {
+		if (ps->o.unredir_if_possible && is_highest && !ps->o.force_win_blend &&
+		    ((w->mode == WMODE_SOLID && w->is_fullscreen &&
+		      window_options.unredir == WINDOW_UNREDIR_WHEN_POSSIBLE_ELSE_TERMINATE) ||
+		     window_options.unredir == WINDOW_UNREDIR_WHEN_POSSIBLE)) {
 			unredir_possible = true;
 		}
 
@@ -797,7 +797,8 @@ static bool paint_preprocess(session_t *ps, bool *animation, struct win **out_bo
 
 		// If the screen is not redirected check if the window's unredir setting
 		// allows unredirection to be terminated.
-		if (ps->redirected || window_options.unredir == WINDOW_UNREDIR_TERMINATE ||
+		if ((ps->redirected && window_options.unredir != WINDOW_UNREDIR_PASSIVE) ||
+		    window_options.unredir == WINDOW_UNREDIR_TERMINATE ||
 		    window_options.unredir == WINDOW_UNREDIR_WHEN_POSSIBLE_ELSE_TERMINATE) {
 			// Setting is_highest to false will stop all windows stacked below
 			// from triggering unredirection. But if `unredir_possible` is

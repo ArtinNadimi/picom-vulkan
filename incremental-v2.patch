@@ -1,0 +1,86 @@
+diff -ru a/src/backend/vulkan/vk_image.c ../p/picom-next/src/backend/vulkan/vk_image.c
+--- a/src/backend/vulkan/vk_image.c	2026-12-10 07:15:06.000000000 +0000
++++ b/src/backend/vulkan/vk_image.c	2026-12-10 12:32:24.897204872 +0000
+@@ -422,7 +422,15 @@
+ }
+ #endif
+ 
++#include <time.h>
++static uint64_t vk_now_us(void) {
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
++}
++
+ bool vk_sync_pixmap(struct vk_data *vk, VkCommandBuffer cmd, struct vk_image *img) {
++	static uint64_t st_t0, st_cnt, st_bytes, st_us, st_full, st_fail;
+ 	if (img->pixmap == XCB_NONE || !img->dirty) {
+ 		return true;
+ 	}
+@@ -443,6 +451,8 @@
+ 	}
+ 
+ 	size_t nbytes = (size_t)dw * (size_t)dh * 4;
++	uint64_t sync_t0 = vk_now_us();
++	bool is_full = dw == img->size.width && dh == img->size.height;
+ 	VkBuffer stg_buf = VK_NULL_HANDLE;
+ 	VkDeviceSize stg_off = 0;
+ 	auto stg_dst = (uint8_t *)vk_alloc_frame_staging(vk, nbytes, &stg_buf, &stg_off);
+@@ -490,6 +500,7 @@
+ 	}
+ 
+ 	if (!copied) {
++		st_fail++;
+ 		return false;
+ 	}
+ 
+@@ -513,5 +524,23 @@
+ 
+ 	img->dirty = false;
+ 	img->dirty_x1 = img->dirty_y1 = img->dirty_x2 = img->dirty_y2 = 0;
++
++	uint64_t now = vk_now_us();
++	st_cnt++;
++	st_bytes += nbytes;
++	st_us += now - sync_t0;
++	st_full += is_full;
++	if (st_t0 == 0) {
++		st_t0 = now;
++	}
++	if (now - st_t0 >= 1000000u) {
++		log_debug("vk pixmap upload: %llu syncs (%llu full), %.1f MB, %.1f ms total, "
++		          "%llu failed in last %.1fs",
++		          (unsigned long long)st_cnt, (unsigned long long)st_full,
++		          (double)st_bytes / 1048576.0, (double)st_us / 1000.0,
++		          (unsigned long long)st_fail, (double)(now - st_t0) / 1e6);
++		st_t0 = now;
++		st_cnt = st_bytes = st_us = st_full = st_fail = 0;
++	}
+ 	return true;
+ }
+diff -ru a/src/event.c ../p/picom-next/src/event.c
+--- a/src/event.c	2026-12-09 18:15:40.000000000 +0000
++++ b/src/event.c	2026-12-10 12:32:24.896247328 +0000
+@@ -655,6 +655,22 @@
+ 			x_set_error_action_ignore(&ps->c, cookie);
+ 		}
+ 		x_fetch_region(&ps->c, ps->x_region, &parts);
++		// With XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY only the first damaged rectangle
++		// is carried by the event; everything damaged until the subtract above is
++		// only in `parts`. Backends that cache pixmap contents (Vulkan) must
++		// invalidate all of it, or they keep showing stale pixels.
++		if (w->win_image != NULL && ps->backend_data != NULL &&
++		    ps->backend_data->ops.invalidate_image != NULL) {
++			int nrects = 0;
++			const pixman_box32_t *rects = pixman_region32_rectangles(&parts, &nrects);
++			for (int i = 0; i < nrects; i++) {
++				ps->backend_data->ops.invalidate_image(
++				    ps->backend_data, w->win_image,
++				    rects[i].x1 + w->g.border_width,
++				    rects[i].y1 + w->g.border_width, rects[i].x2 - rects[i].x1,
++				    rects[i].y2 - rects[i].y1);
++			}
++		}
+ 		pixman_region32_translate(&parts, w->g.x + w->g.border_width,
+ 		                          w->g.y + w->g.border_width);
+ 	}

@@ -79,8 +79,3 @@ man/*.1
 # Subproject files
 subprojects/libconfig
 subprojects/.wraplock
-
-build-vk/
-build-vk-rel/
-*.spv
-
